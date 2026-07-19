@@ -1,0 +1,11 @@
+# West-managed repos (recreated by `west init` / `west update`)
+/zephyr/
+/modules/
+/.west/
+
+# Generated / machine-local
+/build/
+/.venv/
+/.cache/
+__pycache__/
+*.pyc

@@ -1,0 +1,38 @@
+mainmenu "Cane-panion firmware"
+
+config CANE_WIFI_SSID
+	string "WiFi network name (SSID)"
+	default "CHANGE_ME"
+
+config CANE_WIFI_PSK
+	string "WiFi password (WPA2-PSK)"
+	default "CHANGE_ME"
+
+config CANE_SOS_SERVER_HOST
+	string "SOS server IPv4 address"
+	default "192.168.0.36"
+	help
+	  Dev machine running tools/sos_server.py for now; swap for the real
+	  server address once it exists.
+
+config CANE_SOS_SERVER_PORT
+	int "SOS server TCP port"
+	default 8080
+
+config CANE_SOS_SERVER_PATH
+	string "SOS POST path"
+	default "/sos"
+
+config CANE_DEVICE_ID
+	string "Device identifier sent in SOS reports"
+	default "cane-panion-01"
+
+config CANE_SOS_LATITUDE
+	string "Hardcoded latitude (until GNSS module exists)"
+	default "14.599512"
+
+config CANE_SOS_LONGITUDE
+	string "Hardcoded longitude (until GNSS module exists)"
+	default "120.984222"
+
+source "Kconfig.zephyr"
