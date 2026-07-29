@@ -44,7 +44,7 @@ int main(void)
 
 	sonar_ready = device_is_ready(sonar);
 	if (!sonar_ready) {
-		printf("HC-SR04 not ready (check wiring: TRIG=GPIO3, ECHO=GPIO40)\n");
+		printf("HC-SR04 not ready (check wiring: TRIG=GPIO3, ECHO=GPIO4)\n");
 	}
 
 	if (obstacle_alert_init() != 0) {

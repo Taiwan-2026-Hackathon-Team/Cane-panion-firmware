@@ -21,22 +21,37 @@
  *   GPIO19/20  native USB (USB-Serial-JTAG), routed through the USB switch
  *   GPIO38     WS2812 RGB LED
  *   GPIO33-37  in-package octal PSRAM (pin X'd out on the module symbol)
+ *   GPIO40/45  modem UART_RI / UART_DTR via the TXB0104PWR level shifter
+ *              (U14, OE tied to VCC_1V8 so it is always driving). These look
+ *              free on the header silkscreen but are NOT -- measured driven
+ *              on hardware. GPIO17/18 (RXD1/TXD1) go through the same part.
  *   GPIO0/45   strapping pins -- GPIO0 is the BOOT button
  *
- * Cane peripherals. Everything now lives on the RIGHT header (P2), because
- * the left header is almost entirely camera and microSD:
- *   MPU-6050 IMU   I2C0  SDA = GPIO1, SCL = GPIO2
- *   HC-SR04 sonar  TRIG = GPIO3, ECHO = GPIO40
+ * Cane peripherals:
+ *   MPU-6050 IMU   I2C0  SDA = GPIO1, SCL = GPIO2   (right header)
+ *   HC-SR04 sonar  TRIG = GPIO3 (right header), ECHO = GPIO4 (left header)
  *   Buzzer         GPIO21 (active buzzer, driven straight from the pin)
- *   INMP441 mic    I2S0  SCK = GPIO4, WS = GPIO5, SD = GPIO6 (see below)
+ *   Audio (I2S0)   BCK = GPIO5, WS = GPIO6 shared; mic data in = GPIO19,
+ *                  speaker data out = GPIO20 (full duplex, see below)
+ *   Push-to-talk   GPIO0 (the BOOT button, already fitted)
+ *   Haptics        DRV2605L joins the IMU's I2C bus -- no extra pins
  *
  * TRIG rather than ECHO sits on GPIO3 on purpose: GPIO3 is a strapping pin
  * (JTAG source select) sampled at reset, and an ESP32 output is high-Z then,
  * whereas the sonar would actively drive an ECHO line.
  *
- * The mic takes the microSD pins -- there is no card slot in use, and GPIO46
- * (the slot's CS) is camera PCLK anyway, so microSD and camera are already
- * mutually exclusive on this board.
+ * ECHO is on GPIO4 -- a microSD pin -- because after the camera and the modem
+ * level shifter there is nothing else left. The card slot is unusable anyway:
+ * its chip-select is GPIO46, which the camera takes as PCLK. Its pull-up R38
+ * is unpopulated, so the pin is clean (verified floating on hardware).
+ *
+ * Pin budget: the board is exactly full, with nothing spare. After the camera,
+ * the modem and the sensors, GPIO5, 6, 19, 20 and 0 remain -- and all five are
+ * spoken for above. Taking GPIO19/20 gives up native USB (USB-Serial-JTAG),
+ * which is only acceptable because console and flashing run over the CH34x
+ * bridge instead. GPIO0 carries the push-to-talk button and nothing else:
+ * it is a strapping pin, so a signal held low there at reset would drop the
+ * chip into download mode -- a button, which idles open, is safe.
  *
  * ECHO is 5V on a plain HC-SR04: feed it through a 1k series resistor
  * (1k/2k divider is better) before GPIO40. An HC-SR04P runs from 3V3 and
@@ -56,8 +71,8 @@
 
 	sonar: sonar {
 		compatible = "hc-sr04";
-		trigger-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;  /* GPIO3  -> TRIG */
-		echo-gpios = <&gpio1 8 GPIO_ACTIVE_HIGH>;     /* GPIO40 <- ECHO */
+		trigger-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;  /* GPIO3 -> TRIG */
+		echo-gpios = <&gpio0 4 GPIO_ACTIVE_HIGH>;     /* GPIO4 <- ECHO */
 		status = "okay";
 	};
 
@@ -81,13 +96,30 @@
 		};
 	};
 
-	/* INMP441 microphone, RX only. Enable together with CONFIG_I2S when
-	 * the audio path lands; the pins are reserved for it today. */
-	i2s0_mic: i2s0_mic {
+	/* Audio: INMP441 mic (RX) and MAX98357A amp (TX) on ONE full-duplex
+	 * I2S0 port, sharing BCK and WS. Four pins for both devices instead of
+	 * six, which is the only way they fit alongside the camera.
+	 *
+	 * The ESP32 is I2S master -- both parts are slaves -- so BCK/WS are
+	 * outputs. When the driver sees rx and tx both configured it calls
+	 * i2s_ll_share_bck_ws(), and the RX unit takes the clocks internally;
+	 * that is why I2S0_I_BCK/I2S0_I_WS are not routed to pins here.
+	 *
+	 * Untested: no audio code exists yet, and the node stays disabled.
+	 * Mic and speaker are forced to a common sample rate and frame size by
+	 * sharing the clock -- fine at 16 kHz voice, which is all this needs.
+	 */
+	i2s0_audio: i2s0_audio {
 		group1 {
-			pinmux = <I2S0_I_BCK_GPIO4>,
-				 <I2S0_I_WS_GPIO5>,
-				 <I2S0_I_SD_GPIO6>;
+			pinmux = <I2S0_O_BCK_GPIO5>,
+				 <I2S0_O_WS_GPIO6>,
+				 <I2S0_O_SD_GPIO20>;
+			output-enable;
+		};
+
+		group2 {
+			pinmux = <I2S0_I_SD_GPIO19>;
+			input-enable;
 		};
 	};
 };
@@ -106,9 +138,9 @@
 };
 
 &i2s0 {
-	pinctrl-0 = <&i2s0_mic>;
+	pinctrl-0 = <&i2s0_audio>;
 	pinctrl-names = "default";
-	status = "disabled"; /* flip to "okay" when the mic driver lands */
+	status = "disabled"; /* flip to "okay" when the audio code lands */
 };
 
 /* SIM7670G modem UART: GPIO17 = ESP32 TX -> modem RX, GPIO18 = ESP32 RX.
