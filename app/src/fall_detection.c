@@ -7,6 +7,18 @@
  *
  * State machine: IDLE -> FREEFALL -> IMPACT -> MOTIONLESS -> fall.
  * Tuned for 25-100 Hz accelerometer polling.
+ *
+ * DIFFERENCE FROM RFTAG: rftag feeds this the output of a Fusion AHRS
+ * (FusionAhrsGetEarthAcceleration) -- earth-frame acceleration with gravity
+ * already removed, so at rest it reads 0g and free fall reads -1g on Z.
+ * That is why rftag detects free fall as -avg(z) > threshold.
+ *
+ * Here the MPU-6050 is read directly, so the input still contains gravity:
+ * at rest the magnitude is ~1g and free fall drives it toward 0g. The
+ * free-fall gate is therefore on total magnitude falling BELOW the
+ * threshold. The impact and motionless gates already worked on magnitude
+ * and are unchanged. If the AHRS is added later (for orientation), this
+ * gate has to move back to the earth-frame Z form.
  */
 
 #include <zephyr/kernel.h>
@@ -16,7 +28,10 @@
 
 #include "fall_detection.h"
 
-LOG_MODULE_REGISTER(fall_detection, LOG_LEVEL_INF);
+/* DBG during bring-up: logs every state transition, which is otherwise
+ * invisible because main() only prints at ~8 Hz while the detector runs at
+ * ~80 Hz. Drop back to LOG_LEVEL_INF once the drop test passes. */
+LOG_MODULE_REGISTER(fall_detection, LOG_LEVEL_DBG);
 
 #define FALL_FILTER_MAX_WINDOW 20
 #define FALL_MOTIONLESS_DELTA_G 0.08f
@@ -79,9 +94,7 @@ static float prev_accel_y;
 static float prev_accel_z;
 
 static average_filter_state_t average_filter_mag;
-static average_filter_state_t average_filter_grav;
 static float magnitude_buffer[FALL_FILTER_MAX_WINDOW];
-static float gravity_buffer[FALL_FILTER_MAX_WINDOW];
 
 const char *fall_detection_state_to_string(fall_detection_state_t state)
 {
@@ -144,7 +157,7 @@ static void reset_state(const char *reason, float mag)
 void fall_detection_init(void)
 {
 	average_filter_state_init(&average_filter_mag, magnitude_buffer, FALL_FILTER_WINDOW);
-	average_filter_state_init(&average_filter_grav, gravity_buffer, FALL_FILTER_WINDOW);
+	/* 1g: the resting magnitude, so the first jerk sample is ~0 */
 	prev_filtered_mag = 1.0f;
 	prev_accel_initialized = false;
 	fall_detected = false;
@@ -157,10 +170,6 @@ void fall_detection_update(double accel_x, double accel_y, double accel_z)
 
 	const float raw_mag = calculate_magnitude(accel_x, accel_y, accel_z);
 	const float filtered_mag = average_filter_buffer(&average_filter_mag, raw_mag);
-	/* rftag computes -avg(z) for its inverted sensor mounting; the MPU-6050
-	 * on this board reads z = +1g at rest screen-up, so the sign is kept
-	 * positive to get the same behavior. */
-	const float filtered_gravity_vector = average_filter_buffer(&average_filter_grav, accel_z);
 	const float jerk_g = fabsf(filtered_mag - prev_filtered_mag);
 	const float accel_delta_g = calculate_vector_delta(accel_x, accel_y, accel_z);
 
@@ -169,14 +178,15 @@ void fall_detection_update(double accel_x, double accel_y, double accel_z)
 
 	switch (current_state) {
 	case FALL_STATE_IDLE:
-		if (filtered_gravity_vector > FALL_FREEFALL_THRESHOLD_G) {
+		/* Going weightless: total magnitude collapses toward 0g. */
+		if (filtered_mag < FALL_FREEFALL_THRESHOLD_G) {
 			freefall_counter++;
 			if (freefall_counter >= FALL_FREEFALL_SAMPLES) {
 				current_state = FALL_STATE_FREEFALL;
 				freefall_start_time = now;
 				impact_counter = 0;
-				LOG_DBG("IDLE->FREEFALL: grav=%.2fg > thresh=%.2fg",
-					(double)filtered_gravity_vector,
+				LOG_DBG("IDLE->FREEFALL: mag=%.2fg < thresh=%.2fg",
+					(double)filtered_mag,
 					(double)FALL_FREEFALL_THRESHOLD_G);
 			}
 		} else {

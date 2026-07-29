@@ -3,8 +3,8 @@
 /modules/
 /.west/
 
-# Generated / machine-local
-/build/
+# Generated / machine-local (any build dir: build/, build-camprobe/, ...)
+/build*/
 /.venv/
 /.cache/
 __pycache__/

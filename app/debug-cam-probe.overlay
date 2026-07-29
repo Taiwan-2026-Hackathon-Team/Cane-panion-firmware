@@ -1,0 +1,29 @@
+/*
+ * Debug overlay: bring up I2C1 on the camera SCCB / fuel-gauge bus
+ * (SIO_DAT = GPIO15, SIO_CLK = GPIO16, 4.7k pull-ups on board) so the
+ * i2c shell can scan it. Expected ACKs: 0x36 = MAX17048 fuel gauge,
+ * 0x30 = OV2640 camera, 0x3c = OV5640 camera.
+ *
+ * Use together with debug-i2c-shell.conf:
+ *   west build -b esp32s3_devkitc/esp32s3/procpu app -d build-camprobe -- \
+ *     -DEXTRA_CONF_FILE=debug-i2c-shell.conf \
+ *     -DEXTRA_DTC_OVERLAY_FILE=debug-cam-probe.overlay
+ */
+
+&pinctrl {
+	i2c1_sccb: i2c1_sccb {
+		group1 {
+			pinmux = <I2C1_SDA_GPIO15>, <I2C1_SCL_GPIO16>;
+			bias-pull-up;
+			drive-open-drain;
+			output-high;
+		};
+	};
+};
+
+&i2c1 {
+	status = "okay";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	pinctrl-0 = <&i2c1_sccb>;
+	pinctrl-names = "default";
+};

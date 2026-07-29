@@ -35,4 +35,11 @@ config CANE_SOS_LONGITUDE
 	string "Hardcoded longitude (until GNSS module exists)"
 	default "120.984222"
 
+config CANE_TELEMETRY_LOG
+	bool "Print live accel/gyro/distance readings"
+	default n
+	help
+	  Prints a sensor line at ~8 Hz. Useful for sensor bring-up, but it
+	  buries the fall-detection state transitions, so it is off by default.
+
 source "Kconfig.zephyr"
