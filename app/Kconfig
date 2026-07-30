@@ -8,32 +8,29 @@ config CANE_WIFI_PSK
 	string "WiFi password (WPA2-PSK)"
 	default "CHANGE_ME"
 
-config CANE_SOS_SERVER_HOST
-	string "SOS server IPv4 address"
+config CANE_API_HOST
+	string "Canepanion server IPv4 address"
 	default "192.168.0.36"
 	help
-	  Dev machine running tools/sos_server.py for now; swap for the real
-	  server address once it exists.
+	  IPv4 address of the machine running canepanion-server. There is no
+	  DNS resolver in this build, so a hostname will not work.
 
-config CANE_SOS_SERVER_PORT
-	int "SOS server TCP port"
+config CANE_API_PORT
+	int "Canepanion server TCP port"
 	default 8080
 
-config CANE_SOS_SERVER_PATH
-	string "SOS POST path"
-	default "/sos"
+config CANE_DEVICE_UUID
+	string "Device UUID registered with the server"
+	default "00000000-0000-0000-0000-000000000000"
+	help
+	  Must be the UUID of an existing row in the server's `devices` table --
+	  activation only issues credentials for a device that already exists,
+	  and returns 404 otherwise. Create one with POST /api/v1/devices using
+	  a logged-in user's token, then paste its UUID here.
 
-config CANE_DEVICE_ID
-	string "Device identifier sent in SOS reports"
-	default "cane-panion-01"
-
-config CANE_SOS_LATITUDE
-	string "Hardcoded latitude (until GNSS module exists)"
-	default "14.599512"
-
-config CANE_SOS_LONGITUDE
-	string "Hardcoded longitude (until GNSS module exists)"
-	default "120.984222"
+config CANE_FIRMWARE_VERSION
+	string "Firmware version reported at activation"
+	default "0.1.0"
 
 config CANE_TELEMETRY_LOG
 	bool "Print live accel/gyro/distance readings"

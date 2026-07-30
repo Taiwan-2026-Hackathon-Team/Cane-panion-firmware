@@ -7,6 +7,7 @@
 #include "wifi_net.h"
 #include "sos_report.h"
 #include "obstacle_alert.h"
+#include "gnss.h"
 
 #define ACCEL_G 9.80665
 
@@ -44,7 +45,7 @@ int main(void)
 
 	sonar_ready = device_is_ready(sonar);
 	if (!sonar_ready) {
-		printf("HC-SR04 not ready (check wiring: TRIG=GPIO3, ECHO=GPIO40)\n");
+		printf("HC-SR04 not ready (check wiring: TRIG=GPIO3, ECHO=GPIO4)\n");
 	}
 
 	if (obstacle_alert_init() != 0) {
@@ -52,8 +53,13 @@ int main(void)
 	}
 
 	fall_detection_init();
+	/* sos_report_init() brings up settings, so it must precede anything
+	 * that reads persisted state. */
 	sos_report_init();
 	wifi_net_init();
+	/* GNSS takes ~35s to a cold fix and never gets one indoors, so start it
+	 * at boot rather than when a fall happens. */
+	gnss_init();
 
 	if (imu_ok) {
 		printf("MPU-6050 found, fall detection armed\n");

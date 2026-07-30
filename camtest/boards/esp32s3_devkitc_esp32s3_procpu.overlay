@@ -12,10 +12,13 @@
  *   SCCB SDA/SCL     GPIO15 / GPIO16  (shared with MAX17048 fuel gauge,
  *                                      4.7k pull-ups on board)
  *
- * WARNING: GPIO11/12 are also the sonar header pins and GPIO13/14 the
- * IMU I2C header pins of the main app -- unplug those sensors while
- * running this camera build, the camera drives the same lines.
+ * The sensors no longer collide with any of this: they were moved to the
+ * right header (IMU GPIO1/2, sonar GPIO3/4, buzzer GPIO21) precisely
+ * because left-header pins IO7-IO14 are the same nets as Y2..Y9. Nothing
+ * needs unplugging to run this build.
  */
+
+#include <zephyr/dt-bindings/video/video-interfaces.h>
 
 / {
 	chosen {
@@ -72,15 +75,24 @@
 	pinctrl-0 = <&i2c1_sccb>;
 	pinctrl-names = "default";
 
-	ov2640: ov2640@30 {
-		compatible = "ovti,ov2640";
-		reg = <0x30>;
+	/* The fitted sensor is an OV5640 (SCCB address 0x3c), NOT the OV2640
+	 * at 0x30 that the Waveshare page's example code assumes. Proven by
+	 * scanning this bus: 0x3c answers, 0x30 never does. */
+	ov5640: ov5640@3c {
+		compatible = "ovti,ov5640";
+		reg = <0x3c>;
 		status = "okay";
-		clock-rate-control = <0x80>;
 
 		port {
-			ov2640_ep_out: endpoint {
-				remote-endpoint = <&dvp_ep_in>;
+			ov5640_ep_out: endpoint {
+				/* Zephyr's video bindings cannot cross-link
+				 * endpoints by phandle, so the peer is named
+				 * by label. The ESP32 DVP side has no endpoint
+				 * node of its own -- it takes `source` and
+				 * `data-width` directly -- so this label has
+				 * no counterpart to point back. */
+				remote-endpoint-label = "dvp_ep_in";
+				bus-type = <VIDEO_BUS_TYPE_PARALLEL>;
 			};
 		};
 	};
@@ -92,14 +104,14 @@
 	pinctrl-names = "default";
 };
 
+/* XCLK must be a whole divisor of the 160 MHz PLL -- esp_lcd_cam.c rejects
+ * anything else. The OV5640's PLL tables are written for a 24 MHz input,
+ * which 160 MHz cannot produce (160/24 = 6.67), so use 20 MHz (160/8), the
+ * nearest available. Frame rates come out ~1.2x slow; the sensor is
+ * otherwise happy, and SCCB only needs the clock to be present at all. */
 &lcd_cam_dvp {
 	status = "okay";
-	cam-clk = <10000000>;
-	source = <&ov2640>;
-
-	port {
-		dvp_ep_in: endpoint {
-			remote-endpoint = <&ov2640_ep_out>;
-		};
-	};
+	cam-clk = <20000000>;
+	source = <&ov5640>;
+	data-width = <8>;
 };
