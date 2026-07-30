@@ -18,7 +18,10 @@
  *   GPIO42     camera VSYNC     GPIO46  camera PCLK (also microSD CS)
  *   GPIO17/18  modem UART   (0R links to header pins TX1/RX1)
  *   GPIO43/44  U0TXD/U0RXD  -> onboard CH34x USB-UART bridge (our console)
- *   GPIO19/20  native USB (USB-Serial-JTAG), routed through the USB switch
+ *   GPIO19/20  native USB (USB-Serial-JTAG). Nets UUSB2_N/UUSB2_P: they run
+ *              to the USB mux U12's HSD1 port through 0R links R56/R57.
+ *              Unlike GPIO40/45 (hardwired through the TXB0104) these ARE
+ *              isolatable -- lift R56/R57 if the mux disturbs audio.
  *   GPIO38     WS2812 RGB LED
  *   GPIO33-37  in-package octal PSRAM (pin X'd out on the module symbol)
  *   GPIO40/45  modem UART_RI / UART_DTR via the TXB0104PWR level shifter
@@ -44,6 +47,19 @@
  * level shifter there is nothing else left. The card slot is unusable anyway:
  * its chip-select is GPIO46, which the camera takes as PCLK. Its pull-up R38
  * is unpopulated, so the pin is clean (verified floating on hardware).
+ *
+ * Audio pins re-audited against the schematic (every occurrence of each net
+ * label opened, not just the header and module symbol):
+ *   GPIO5/6   microSD socket CLK and D0. Their pull-ups R39/R41 are NC, so
+ *             the pins are clean -- but DO NOT INSERT A CARD, it would load
+ *             the I2S clocks. The slot is useless anyway: its CS is GPIO46,
+ *             which the camera takes as PCLK.
+ *   GPIO19/20 see the UUSB2 note above.
+ *   GPIO0     BOOT button Key1 to GND with 100nF (C51) and a 4.7k pull-up
+ *             (R17). Also the auto-program circuit: Q7 (MMST3904) pulls it
+ *             low off the bridge's RTS/DTR. Fine as a button, but a host
+ *             toggling RTS/DTR looks exactly like a press -- debounce and
+ *             ignore presses for the first second after boot.
  *
  * Pin budget: the board is exactly full, with nothing spare. After the camera,
  * the modem and the sensors, GPIO5, 6, 19, 20 and 0 remain -- and all five are
@@ -122,6 +138,20 @@
 			input-enable;
 		};
 	};
+
+	/* SIM7670G modem UART, for GNSS via AT commands. GPIO17/18 reach the
+	 * modem through 0R links R59/R61 and the U14 level shifter. */
+	uart1_modem: uart1_modem {
+		group1 {
+			pinmux = <UART1_TX_GPIO17>;
+			output-high;
+		};
+
+		group2 {
+			pinmux = <UART1_RX_GPIO18>;
+			bias-pull-up;
+		};
+	};
 };
 
 &i2c0 {
@@ -144,7 +174,11 @@
 };
 
 /* SIM7670G modem UART: GPIO17 = ESP32 TX -> modem RX, GPIO18 = ESP32 RX.
- * Left disabled until the modem_cellular glue is written. */
+ * Used only for GNSS AT commands (AT+CGNSSPWR=1 at boot, then AT+CGNSSINFO);
+ * data connectivity still goes over WiFi. 115200 8N1 is the modem's default. */
 &uart1 {
-	status = "disabled";
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&uart1_modem>;
+	pinctrl-names = "default";
 };

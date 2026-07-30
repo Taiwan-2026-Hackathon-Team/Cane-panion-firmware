@@ -5,7 +5,9 @@ Zephyr RTOS firmware for the Cane-panion smart cane, targeting the
 
 - **Obstacle alert** — ultrasonic distance sensing with buzzer feedback (`app/src/obstacle_alert.c`)
 - **Fall detection** — MPU6050 IMU-based fall detection (`app/src/fall_detection.c`)
-- **SOS reporting** — WiFi station + TCP report to a caregiver server (`app/src/sos_report.c`, `app/src/wifi_net.c`)
+- **SOS reporting** — WiFi station + authenticated telemetry to the Canepanion
+  server (`app/src/sos_report.c`, `app/src/telemetry.c`, `app/src/device_auth.c`)
+- **GNSS** — position from the SIM7670G over AT commands (`app/src/gnss.c`)
 
 ## Wiring
 
@@ -47,7 +49,8 @@ is the rev 1.0 one; check the silkscreen, not the diagram.
 | GNSS (via modem AT) | ✅ verified — fix in 35 s, 8 satellites, HDOP 1.0 |
 | Fall detection | ✅ verified — free-fall → impact → motionless → SOS on a drop test |
 | Camera (OV5640) | ✅ verified — 160x120 RGB565 streamed to the laptop, ~1.3 fps |
-| SOS end-to-end | ⏳ server has not yet received a report |
+| SOS → server | ⏳ built and compiling; never run. Needs the board, a server instance and a registered device UUID |
+| GNSS driver | ⏳ built and compiling; never run. Coordinate format reasoned out, not yet confirmed against hardware |
 | Mic / speaker | ⏳ pins allocated, nothing wired or coded yet |
 
 The IMU reads about 4.8% below true gravity (9.344 vs 9.807 m/s²). That is an
@@ -212,10 +215,78 @@ Two consequences worth knowing:
 
 Haptics (DRV2605L) are I2C and join the IMU's bus, costing no extra pins.
 
+All five audio/button pins were re-audited against the schematic with the
+camera fitted — every occurrence of each net label opened, not just the header
+and the module symbol. None collides with the camera, and every hit is
+accounted for. Three caveats came out of it:
+
+- **GPIO5/6 are the microSD socket's CLK and D0.** Their pull-ups R39/R41 are
+  NC, so the pins are electrically clean — but **do not insert a card**, it
+  would load the shared I2S clocks. No loss: the slot is already unusable
+  because its chip-select is GPIO46, which the camera takes as PCLK.
+- **GPIO19/20 reach the USB mux U12 through 0 Ω links R56/R57** (nets
+  UUSB2_N/UUSB2_P). That is the removable-jumper pattern, not the hardwired
+  one that made GPIO40/45 unusable — if the mux disturbs audio, lift R56/R57.
+- **GPIO0 is in the auto-program circuit**, not just the BOOT button: Q7 pulls
+  it low from the bridge's RTS/DTR, alongside a 4.7 kΩ pull-up (R17) and a
+  100 nF debounce cap (C51). Usable as push-to-talk, but a serial host
+  toggling RTS/DTR is indistinguishable from a press — debounce it and ignore
+  presses for the first second after boot.
+
 None of the audio path is built or tested yet — the `i2s0` node is present but
 disabled.
 
-`tools/sos_server.py` is a small test server that receives SOS reports.
+### Reporting a fall to the server
+
+A fall becomes one `FALL_DETECTED` sensor event posted to
+`POST /api/v1/firmware/devices/{deviceId}/telemetry`.
+
+**The firmware never creates alerts.** It reports the event and the server
+decides — its `newAlertForEvent()` raises the caregiver-visible `FALL` alert
+only for `FALL_DETECTED` at `CRITICAL` severity. Those two strings are therefore
+hardcoded constants in `sos_report.c`, not parameters: the detector has exactly
+one outcome, and any other pair would store the event and silently create no
+alert.
+
+Setup before this can work:
+
+1. Register a device with `POST /api/v1/devices` using a logged-in user's token.
+2. Put the returned UUID in `CONFIG_CANE_DEVICE_UUID` and the server's LAN
+   address in `CONFIG_CANE_API_HOST` (both in `app/prj.conf`). There is no DNS
+   resolver in this build, so it must be an IPv4 address.
+
+Activation only issues credentials for a device that already exists, so a
+missing row shows up as a 404 rather than as anything more helpful.
+
+Four properties of the delivery path, and why each exists:
+
+- **Events are persisted to flash before the first send attempt**
+  (`event_queue.c`, 8 slots in `storage_partition`). A hard impact can brown out
+  or reset the board, which is precisely when the report matters most.
+- **The activation credential is persisted too** (`device_auth.c`). The server
+  stores only a bcrypt hash of it and returns it exactly once, so losing it means
+  re-activating the device.
+- **Timestamps are derived, not read.** There is no battery-backed RTC, but
+  `sentAt` and `recordedAt` are mandatory. `wall_clock.c` learns the time from
+  the server's `serverTime` (or from GNSS) and holds it as an offset against
+  uptime; events are queued as uptime and converted when sent, so an event that
+  happened before the clock was known still gets a correct timestamp.
+- **Retries reuse the same identifiers.** Message and event IDs come from a
+  persisted boot counter (`ids.c`) rather than being random or time-based,
+  because the server's dedupe only recognises a replay if the key matches.
+
+Two dedupe layers cover different failures: the batch `messageId` protects
+retries within one boot, and the per-event `eventId` (unique-indexed server-side)
+protects a retry that happens after a reset, when the batch has been rebuilt
+under a new `messageId`.
+
+Delivery gives up only when the server says the payload is permanently bad
+(`4xx`). A `401` triggers re-authentication and one more attempt — expected
+behaviour, since the device token lives 15 minutes and a cane can idle for hours.
+Transient failures back off 2s, 5s, 15s, 60s, then every 5 minutes.
+
+`tools/sos_server.py` is a small test server predating this and now only useful
+for checking that WiFi and TCP work at all — it does not implement the contract.
 
 ## Repo layout
 
@@ -275,6 +346,12 @@ west espressif monitor
 
 ## Configuration
 
-WiFi credentials and the SOS server endpoint are set in `app/prj.conf`
-(`CONFIG_CANE_WIFI_SSID`, `CONFIG_CANE_WIFI_PSK`). Change these to match
-your network before flashing.
+Set these in `app/prj.conf` before flashing:
+
+| Option | Purpose |
+| --- | --- |
+| `CONFIG_CANE_WIFI_SSID` / `CONFIG_CANE_WIFI_PSK` | network to join |
+| `CONFIG_CANE_API_HOST` | server's IPv4 address (no DNS in this build) |
+| `CONFIG_CANE_API_PORT` | server port, 8080 by default |
+| `CONFIG_CANE_DEVICE_UUID` | UUID of a row that already exists in the server's `devices` table |
+| `CONFIG_CANE_FIRMWARE_VERSION` | reported at activation |
