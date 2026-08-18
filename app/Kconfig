@@ -8,35 +8,29 @@ config CANE_WIFI_PSK
 	string "WiFi password (WPA2-PSK)"
 	default "CHANGE_ME"
 
-config CANE_API_HOST
-	string "Canepanion server IPv4 address"
-	default "192.168.0.36"
+choice CANE_CAM_RESOLUTION
+	prompt "Camera resolution"
+	default CANE_CAM_QQVGA
 	help
-	  IPv4 address of the machine running canepanion-server. There is no
-	  DNS resolver in this build, so a hostname will not work.
+	  Frame size the OV5640 is asked for. Both are in the DVP driver's
+	  format list; the cost is RAM, three buffers' worth.
 
-config CANE_API_PORT
-	int "Canepanion server TCP port"
-	default 8080
+config CANE_CAM_QQVGA
+	bool "160x120 (QQVGA, 38 kB/frame, 115 kB of buffers)"
 
-config CANE_DEVICE_UUID
-	string "Device UUID registered with the server"
-	default "00000000-0000-0000-0000-000000000000"
+config CANE_CAM_QVGA
+	bool "320x240 (QVGA, 150 kB/frame, 450 kB of buffers -- needs PSRAM)"
+
+endchoice
+
+config CANE_CAM_TARGET_FPS
+	int "Frames per second to put on the wire"
+	default 15
+	range 1 60
 	help
-	  Must be the UUID of an existing row in the server's `devices` table --
-	  activation only issues credentials for a device that already exists,
-	  and returns 404 otherwise. Create one with POST /api/v1/devices using
-	  a logged-in user's token, then paste its UUID here.
-
-config CANE_FIRMWARE_VERSION
-	string "Firmware version reported at activation"
-	default "0.1.0"
-
-config CANE_TELEMETRY_LOG
-	bool "Print live accel/gyro/distance readings"
-	default n
-	help
-	  Prints a sensor line at ~8 Hz. Useful for sensor bring-up, but it
-	  buries the fall-detection state transitions, so it is off by default.
+	  The sensor runs at ~43 fps regardless; this caps only how many of
+	  those frames the sender transmits. Set it above what the radio can
+	  carry and the WiFi driver starts dropping slices, which costs whole
+	  frames at the viewer rather than just the extra ones.
 
 source "Kconfig.zephyr"
