@@ -37,10 +37,10 @@ PORT=$(require_port)
 
 echo "==> building for $BOARD"
 # shellcheck disable=SC2086
-west build -b "$BOARD" $pristine "$APP_DIR"
+west build -b "$BOARD" $pristine -d "$REPO_ROOT/build" "$APP_DIR"
 
 echo "==> flashing via $PORT"
-west flash --esp-device "$PORT"
+west flash -d "$REPO_ROOT/build" --esp-device "$PORT"
 
 if $monitor_after; then
 	echo "==> monitor ($PORT) -- ctrl-] to quit"

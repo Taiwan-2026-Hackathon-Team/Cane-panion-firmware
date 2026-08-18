@@ -1,13 +1,19 @@
 # Cane-panion firmware
 
 Zephyr RTOS firmware for the Cane-panion smart cane, targeting the
-**Waveshare ESP32-S3-A/SIM7670X-4G** board. Features:
+**Waveshare ESP32-S3-A/SIM7670X-4G** board.
 
-- **Obstacle alert** — ultrasonic distance sensing with buzzer feedback (`app/src/obstacle_alert.c`)
-- **Fall detection** — MPU6050 IMU-based fall detection (`app/src/fall_detection.c`)
-- **SOS reporting** — WiFi station + authenticated telemetry to the Canepanion
-  server (`app/src/sos_report.c`, `app/src/telemetry.c`, `app/src/device_auth.c`)
-- **GNSS** — position from the SIM7670G over AT commands (`app/src/gnss.c`)
+**This branch is stripped back to the camera alone.** Obstacle alert, fall
+detection, SOS reporting, telemetry, device auth and GNSS have all been removed
+from the build so the camera can be got right on its own; the peripherals go
+back one at a time from here. None of that work is lost — it is in git history
+(`git show ceaecfd:app/src/fall_detection.c` and friends), and the wiring,
+pin budget and bring-up notes below are kept for exactly that reason.
+
+The camera has to leave room for what comes back, so internal RAM is a first-
+class constraint, not an afterthought: frame and WiFi buffers live in external
+PSRAM and internal DRAM sits at ~83%, not the 97% that squeezing the camera
+alone would allow.
 
 ## Wiring
 
@@ -43,14 +49,17 @@ is the rev 1.0 one; check the silkscreen, not the diagram.
 
 | Peripheral | State |
 | --- | --- |
+*(everything below except the camera is currently **not in the build** — the
+state recorded is from before it was removed)*
+
 | MPU-6050 | ✅ verified — 171 samples, 0 errors, magnitude 9.344 m/s² (gravity), stdev 0.060 |
 | HC-SR04P sonar | ✅ verified — 171/171 valid readings, 49.3 cm ± 0.2 against a fixed target |
 | Buzzer | ✅ verified — audible, beep rate rises with proximity |
 | GNSS (via modem AT) | ✅ verified — fix in 35 s, 8 satellites, HDOP 1.0 |
 | Fall detection | ✅ verified — free-fall → impact → motionless → SOS on a drop test |
-| Camera (OV5640) | ✅ verified — 160x120 RGB565 streamed to the laptop, ~1.3 fps |
+| Camera (OV5640) | ✅ verified — 160x120 RGB565, sensor captures 43 fps, ~3-10 fps delivered (link-limited, see below). Internal DRAM 87%, system heap ~19 kB free |
 | SOS → server | ⏳ built and compiling; never run. Needs the board, a server instance and a registered device UUID |
-| GNSS driver | ⏳ built and compiling; never run. Coordinate format reasoned out, not yet confirmed against hardware |
+| GNSS driver | ⏳ modem never replies to any AT command over uart1 (GPIO17/18) -- power/wiring not yet resolved. Coordinate format and no-fix behaviour confirmed against the real SIM767XX AT manual |
 | Mic / speaker | ⏳ pins allocated, nothing wired or coded yet |
 
 The IMU reads about 4.8% below true gravity (9.344 vs 9.807 m/s²). That is an
@@ -61,7 +70,7 @@ since the fall-detection thresholds are expressed in g.
 
 The camera is a **OV5640 at SCCB address 0x3c** — *not* the OV2640 at 0x30 that
 Waveshare's example code and most ESP32 tutorials assume. Nothing answers at
-0x30; verify with the bus scan that `camtest` prints at boot.
+0x30; verify with the bus scan the app prints at boot.
 
 **The camera has a hardware power switch.** `CAM`, position 1 of the DIP switch
 on the *back* of the board, gates the whole `CV3V3` rail — the sensor's 2V8 and
@@ -77,7 +86,7 @@ CAM switch is off", not "the camera is missing".
 To stream to the laptop:
 
 ```sh
-./tools/camera.sh          # build + flash camtest, then open the viewer
+./tools/camera.sh          # build + flash, then open the viewer
 ./tools/camera.sh -n       # skip build/flash, just reset and view
 ./tools/camera.sh -h       # all options
 ```
@@ -88,16 +97,113 @@ bus-scan and camera lines are echoed while it waits, so a wiring fault shows up
 there instead of as a viewer window that never draws. By hand:
 
 ```sh
-west build -b esp32s3_devkitc/esp32s3/procpu camtest -d build-camtest
-west flash -d build-camtest
+west build -b esp32s3_devkitc/esp32s3/procpu app -d build
+west flash -d build
 west espressif monitor          # read the "Got IPv4 address" line
 python3 tools/cam_view.py <board-ip>
 ```
 
-Frames are 160x120 RGB565 over TCP port 5000, about 1 fps — enough to confirm
-the sensor works, nowhere near enough for the app. The rate is limited by
-pushing raw uncompressed frames; the real client will want the sensor's JPEG
-output instead.
+#### How the stream works, and where the frames actually go
+
+The sensor is not, and never was, the bottleneck. It captures **43 fps** at
+160x120 RGB565 and the console prints that alongside the send rate every five
+seconds, which is the whole diagnosis in one line: if `captured` is low the
+sensor or XCLK is at fault, if `captured` is high and `sent` is low it is the
+network.
+
+Three things were wrong, and they had to be fixed in order:
+
+1. **Capture and transmit took turns.** One thread grabbed a frame, sent it,
+   then grabbed the next, so the sensor idled through every send. There are now
+   two threads and three buffers — the capture thread owns every call into the
+   video driver, main owns the socket, and buffers pass between them on two
+   queues. Three buffers is the floor: the ESP32 DVP driver stops its DMA
+   permanently if a frame ever completes with no free buffer queued, so exactly
+   one buffer is ever allowed outside the driver.
+2. **TCP.** Frames are 38 kB against a 4 kB send window, which turned each one
+   into ten stop-and-wait round trips against the laptop's ACKs and capped the
+   stream at ~5 fps. Streaming is now **UDP on port 5000**: the viewer announces
+   itself with any packet and repeats once a second, and the board streams to
+   whoever spoke last. A lost slice costs one frame, which is the right trade
+   for a viewfinder. This alone took the board from 5 to 33-38 fps sent.
+3. **RAM.** At that rate the WiFi driver could not get TX buffers out of the
+   64 kB system heap and logged `esp32_wifi_adapter: memory allocation failed`
+   by the thousand while silently dropping most of the stream. Fixed by
+   declaring the 8 MB octal PSRAM the module actually has (the board target
+   assumes none) and moving the WiFi and net pools into it, with static rather
+   than malloc'd TX buffers. Internal DRAM fell from 93% to 83%.
+
+A frame is larger than a datagram, so it goes out as ~28 slices, each carrying
+the full descriptor (`"CAMU" | frame | w | h | fourcc | offset | total | len`)
+so the viewer can reassemble without having seen any particular earlier packet.
+
+**Two things that sound like improvements and measurably are not.** Spacing the
+slices out to be gentle on the radio dropped delivery from 5.1 to 1.4 fps —
+802.11 aggregates consecutive packets into one AMPDU and a gap defeats it, so
+the burst is what makes it efficient. Widening the aggregation window to the
+9-12 Espressif suggest was worse again. Both are reverted; don't re-add them
+without measuring.
+
+**The send rate tunes itself, and the loop is the interesting part.** Delivery
+is capped by the radio, not the firmware — the board hands over ~400 slices/s
+with *zero* refused by the driver, and between 22% and 78% of them arrive
+depending on the minute. No fixed rate is right for a link that moves that
+much, so the viewer reports what it actually received once a second
+(`"CAMR" | slices | frames`, riding on the keepalive) and the board hill-climbs
+its send rate on that.
+
+It climbs on **whole frames delivered per second**, deliberately not on
+delivery ratio, because the two disagree and the ratio is the wrong master. A
+first version optimised the ratio, backed off to 3 fps, achieved a healthy 81%
+success rate — and delivered 2.4 fps, worse than the fixed 15 fps it replaced.
+Losses here behave like a roughly fixed per-packet probability rather than a
+cliff at some rate, so pushing harder keeps winning until it stops. Measured
+end to end: **1.3 fps originally → 5.8-10.7 fps now**, settling around 17-21
+fps sent. Two details that matter if you touch this:
+
+- Compare each report with the **previous** one, not an all-time best. A
+  high-water mark never decays, so one lucky second makes every later sample
+  look like a regression and the rate oscillates instead of settling.
+- **Reset the controller when a viewer connects.** Inheriting state from the
+  previous viewer measured 1.04 fps against 10.7 on a clean start.
+
+Slices also go out **interleaved** (every 4th, in 4 passes) rather than in
+address order. Same packets, same timing, so aggregation is unaffected — but
+the survivors spread evenly over the picture instead of landing in one
+contiguous band, which is the difference between an image that refreshes as a
+whole and one that visibly wipes top to bottom. The viewer paints slices into
+a persistent canvas as they land rather than discarding any frame with a hole
+in it, so a lost slice is a stale patch, not a missing frame.
+
+**Do not move the frame buffers to PSRAM.** Tried and reverted, and worth
+knowing why before someone tries it again for the 120 kB it appears to save.
+`VIDEO_BUFFER_USE_SHARED_MULTI_HEAP` + `VIDEO_BUFFER_SMH_ATTRIBUTE=2`
+(`SMH_REG_ATTR_EXTERNAL`) does take internal DRAM from 83% to 60% and costs
+nothing measurable in frame rate — but GDMA writes external RAM behind the
+CPU's cache, and the picture becomes rainbow noise. What makes this dangerous
+is that **every counter stays perfectly healthy**: 43 fps captured, slices
+sent and delivered, no errors anywhere. Only the image is wrong.
+
+Adding `sys_cache_data_invd_range()` after each dequeue looked like the fix
+and passed a short sample cleanly — then broke again under sustained viewing.
+So it masks the problem rather than solving it, and the buffers stay in
+internal DRAM.
+
+Two lessons worth keeping. **Never judge this pipeline by its counters**;
+check an actual frame. `tools/` has no automated check for this, but the
+roughness heuristic used to verify the revert is easy to recreate: mean
+absolute difference between horizontally adjacent pixels, which sits at
+1.4-1.6 on a real scene and an order of magnitude higher on noise. A clean
+60-second run is 195 frames with zero above threshold.
+
+**Where the remaining headroom is.** The sensor gives 43 fps and the link
+carries about a tenth of that, so it is all bytes-per-frame from here. The
+ESP32-S3 is **2.4 GHz only** — there is no 5 GHz to escape to, so a clearer
+channel or a closer AP is the free option. In the firmware, the big one is the
+OV5640's JPEG output (~10x fewer bytes), which needs work in Zephyr's driver:
+only RGB565 is exposed over DVP today, and the ESP32 DVP driver would need to
+handle variable-length frames. Halving to 8 bits per pixel (grayscale, or
+RGB332 to keep coarse colour) is the cheap version of the same idea.
 
 The viewer uses tkinter when it is available and otherwise serves a page on
 `http://127.0.0.1:8080` and opens a browser. Homebrew's python3 is built
@@ -108,7 +214,7 @@ without `_tkinter`, so the browser backend is what runs on this machine —
 `video_esp32_dma_rx_done()` a frame completing with nothing queued logs
 `Frame dropped. No buffer available` and returns *without reloading the DMA*,
 and a later `video_enqueue()` does not revive it. Three consequences shaped
-`camtest/src/main.c`, and any future streaming code needs the same defences:
+`app/src/main.c`, and any future streaming code needs the same defences:
 
 - capture is (re)started when a viewer connects, not at boot — otherwise it
   dies during the seconds spent joining WiFi with nobody draining frames
@@ -127,7 +233,7 @@ bound `zsock_send()` here — a viewer that vanished mid-frame would park the
 thread forever, and the board would silently stop accepting connections.
 
 Two devicetree quirks cost time here, both in
-`camtest/boards/esp32s3_devkitc_esp32s3_procpu.overlay`: the `ovti,ov5640`
+`app/boards/esp32s3_devkitc_esp32s3_procpu.overlay`: the `ovti,ov5640`
 binding requires `remote-endpoint-label` (a string) rather than a
 `remote-endpoint` phandle, and the `espressif,esp32-lcd-cam-dvp` node has no
 port/endpoint child at all — it takes `source` and `data-width` directly. XCLK
@@ -266,6 +372,14 @@ Four properties of the delivery path, and why each exists:
 - **The activation credential is persisted too** (`device_auth.c`). The server
   stores only a bcrypt hash of it and returns it exactly once, so losing it means
   re-activating the device.
+- **Location falls back to a hardcoded point while GNSS is being debugged**
+  (`sos_report.c`, `GNSS_FALLBACK_LATITUDE`/`LONGITUDE`). GNSS-over-uart1 has
+  never gotten a single reply from the modem, so until that link works, a
+  fall report uses `24.987028, 121.542333` instead of omitting location. This
+  is a real place (roughly where the board is tested), not a placeholder --
+  but it is not the user's actual position either, so it **must** come out
+  before this ships. `accuracyMeters` is set to 50000 specifically so it's
+  obvious in the data that a reading isn't a genuine fix.
 - **Timestamps are derived, not read.** There is no battery-backed RTC, but
   `sentAt` and `recordedAt` are mandatory. `wall_clock.c` learns the time from
   the server's `serverTime` (or from GNSS) and holds it as an offset against
@@ -284,9 +398,6 @@ Delivery gives up only when the server says the payload is permanently bad
 (`4xx`). A `401` triggers re-authentication and one more attempt — expected
 behaviour, since the device token lives 15 minutes and a cane can idle for hours.
 Transient failures back off 2s, 5s, 15s, 60s, then every 5 minutes.
-
-`tools/sos_server.py` is a small test server predating this and now only useful
-for checking that WiFi and TCP work at all — it does not implement the contract.
 
 ## Repo layout
 
@@ -351,7 +462,5 @@ Set these in `app/prj.conf` before flashing:
 | Option | Purpose |
 | --- | --- |
 | `CONFIG_CANE_WIFI_SSID` / `CONFIG_CANE_WIFI_PSK` | network to join |
-| `CONFIG_CANE_API_HOST` | server's IPv4 address (no DNS in this build) |
-| `CONFIG_CANE_API_PORT` | server port, 8080 by default |
-| `CONFIG_CANE_DEVICE_UUID` | UUID of a row that already exists in the server's `devices` table |
-| `CONFIG_CANE_FIRMWARE_VERSION` | reported at activation |
+| `CONFIG_CANE_CAM_TARGET_FPS` | frames per second put on the wire (default 15). The sensor runs at 43 regardless; this caps only how many are transmitted |
+| `CONFIG_CANE_CAM_QQVGA` / `CONFIG_CANE_CAM_QVGA` | 160x120 (default) or 320x240 |

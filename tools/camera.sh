@@ -2,7 +2,7 @@
 #
 # Build, flash and view the camera stream in one go.
 #
-#   ./tools/camera.sh          build + flash camtest, then open the viewer
+#   ./tools/camera.sh          build + flash, then open the viewer
 #   ./tools/camera.sh -n       skip build/flash, just reset and view
 #   ./tools/camera.sh -c       pristine rebuild first
 #   ./tools/camera.sh -s       swap RGB565 byte order (if colours look wrong)
@@ -17,8 +17,8 @@ set -euo pipefail
 # shellcheck source=tools/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
-CAM_DIR="$REPO_ROOT/camtest"
-BUILD_DIR="$REPO_ROOT/build-camtest"
+CAM_DIR="$APP_DIR"
+BUILD_DIR="$REPO_ROOT/build"
 
 do_flash=true
 pristine=""
@@ -43,7 +43,7 @@ activate_venv
 PORT=$(require_port)
 
 if $do_flash; then
-	echo "==> building camtest for $BOARD"
+	echo "==> building for $BOARD"
 	# shellcheck disable=SC2086
 	west build -b "$BOARD" $pristine -d "$BUILD_DIR" "$CAM_DIR"
 
@@ -82,7 +82,7 @@ while time.time() < deadline:
 print("timed out waiting for an IPv4 address", file=sys.stderr)
 sys.exit(1)
 PY
-) || die "board never got an IP -- check CONFIG_CANE_WIFI_SSID/PSK in camtest/prj.conf"
+) || die "board never got an IP -- check CONFIG_CANE_WIFI_SSID/PSK in app/prj.conf"
 
 echo "==> board is at $IP, opening viewer"
 exec python "$REPO_ROOT/tools/cam_view.py" "$IP" $swap

@@ -22,6 +22,40 @@ bool wifi_net_is_connected(void)
 	return connected && have_ipv4;
 }
 
+void wifi_net_log_status(void)
+{
+	struct wifi_iface_status st = { 0 };
+
+	if (net_mgmt(NET_REQUEST_WIFI_IFACE_STATUS, sta_iface, &st,
+		     sizeof(st)) != 0) {
+		LOG_WRN("Could not read WiFi status");
+		return;
+	}
+
+	/* RSSI and the negotiated link mode are the difference between "the
+	 * firmware is pushing too hard" and "the radio link is simply poor",
+	 * which look identical from the frame counters alone. */
+	LOG_INF("WiFi: RSSI %d dBm, ch %u, %s, %s, beacon %u",
+		st.rssi, st.channel,
+		wifi_band_txt(st.band), wifi_link_mode_txt(st.link_mode),
+		st.beacon_interval);
+}
+
+void wifi_net_disable_power_save(void)
+{
+	struct wifi_ps_params params = {
+		.enabled = WIFI_PS_DISABLED,
+		.type = WIFI_PS_PARAM_STATE,
+	};
+	int ret = net_mgmt(NET_REQUEST_WIFI_PS, sta_iface, &params, sizeof(params));
+
+	if (ret != 0) {
+		LOG_WRN("Could not disable WiFi power save: %d", ret);
+		return;
+	}
+	LOG_INF("WiFi power save off");
+}
+
 static void do_connect(struct k_work *work)
 {
 	ARG_UNUSED(work);
