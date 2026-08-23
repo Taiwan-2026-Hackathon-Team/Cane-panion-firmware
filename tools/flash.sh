@@ -33,11 +33,12 @@ while getopts ":mcp:h" opt; do
 done
 
 activate_venv
+warn_if_no_credentials
 PORT=$(require_port)
 
 echo "==> building for $BOARD"
 # shellcheck disable=SC2086
-west build -b "$BOARD" $pristine -d "$REPO_ROOT/build" "$APP_DIR"
+west build -b "$BOARD" $pristine -d "$REPO_ROOT/build" "$APP_DIR" $(overlay_args)
 
 echo "==> flashing via $PORT"
 west flash -d "$REPO_ROOT/build" --esp-device "$PORT"

@@ -87,12 +87,23 @@ class Reassembler:
         entry["buf"][offset:offset + length] = packet[HDR.size:HDR.size + length]
         entry["got"] += length
 
-        self.newest = max(self.newest, frame)
+        # The board's frame counter restarts at 1 on reboot. Without noticing
+        # that, every new frame looks far older than self.newest and the
+        # eviction below deletes it in the same call it was created -- so no
+        # frame ever completes again and the board's rate controller, seeing
+        # zero delivered, walks down to its minimum.
+        if frame + self.KEEP < self.newest:
+            self.frames = {frame: entry}
+            self.newest = frame
+        else:
+            self.newest = max(self.newest, frame)
         for old in [f for f in self.frames if f < self.newest - self.KEEP]:
             del self.frames[old]
 
         if entry["got"] >= total:
-            del self.frames[frame]
+            # pop, not del: reordering can leave this entry already evicted,
+            # and the KeyError would kill the reader thread outright.
+            self.frames.pop(frame, None)
             self.completed += 1
             w, h = entry["wh"]
             return w, h, bytes(entry["buf"])
@@ -104,7 +115,10 @@ def read_frame(sock, reasm=None):
     if reasm is None:
         reasm = read_frame.default
     while True:
-        packet, _addr = sock.recvfrom(2048)
+        try:
+            packet, _addr = sock.recvfrom(2048)
+        except socket.timeout:
+            continue
         done = reasm.feed(packet)
         if done is not None:
             return done
@@ -251,7 +265,15 @@ def run_web(host, sock, swap, port, reasm):
         last_encode = 0.0
         try:
             while True:
-                packet, _addr = sock.recvfrom(2048)
+                try:
+                    packet, _addr = sock.recvfrom(2048)
+                except socket.timeout:
+                    # A board reboot or a brief AP outage is a pause, not the
+                    # end of the session: the keepalive thread keeps
+                    # announcing, so the board resumes on its own. Treating
+                    # the timeout as fatal froze the page on its last frame
+                    # with no way back.
+                    continue
                 whole = reasm.feed(packet)
                 if reasm.canvas is None:
                     continue

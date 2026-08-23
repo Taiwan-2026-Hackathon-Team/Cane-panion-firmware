@@ -26,7 +26,10 @@ endchoice
 config CANE_CAM_TARGET_FPS
 	int "Frames per second to put on the wire"
 	default 15
-	range 1 60
+	# Matches MIN_FPS/MAX_FPS in main.c. Starting outside the range the rate
+	# controller is allowed to return to leaves the sender somewhere it can
+	# never get back to.
+	range 2 30
 	help
 	  The sensor runs at ~43 fps regardless; this caps only how many of
 	  those frames the sender transmits. Set it above what the radio can

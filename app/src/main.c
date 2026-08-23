@@ -54,6 +54,20 @@
  * ("Frame dropped. No buffer available"), and enqueueing afterwards does not
  * revive it. Everything below about `outstanding` exists to hold that line. */
 #define NUM_BUFFERS   3
+#define FRAME_BYTES   (FRAME_WIDTH * FRAME_HEIGHT * 2)
+
+/* Both of these are chosen in Kconfig independently of the resolution, so a
+ * mismatch is easy to create and currently only shows up as a failed
+ * allocation or an -ENOBUFS from the DVP driver at boot. */
+BUILD_ASSERT(CONFIG_VIDEO_BUFFER_POOL_HEAP_SIZE >= NUM_BUFFERS * FRAME_BYTES,
+	     "CONFIG_VIDEO_BUFFER_POOL_HEAP_SIZE is too small for NUM_BUFFERS "
+	     "frames at the selected resolution");
+BUILD_ASSERT(CONFIG_VIDEO_BUFFER_POOL_NUM_MAX >= NUM_BUFFERS,
+	     "CONFIG_VIDEO_BUFFER_POOL_NUM_MAX caps the buffer count "
+	     "independently of the heap size");
+BUILD_ASSERT((uint64_t)CONFIG_DMA_ESP32_MAX_DESCRIPTOR_NUM * 4095 >= FRAME_BYTES,
+	     "CONFIG_DMA_ESP32_MAX_DESCRIPTOR_NUM cannot describe a whole frame "
+	     "at the selected resolution");
 #define SERVER_PORT   5000
 /* Consecutive capture restarts tolerated before we stop trying */
 #define MAX_STALLS    5
@@ -115,6 +129,11 @@ K_MSGQ_DEFINE(done_q, sizeof(struct video_buffer *), NUM_BUFFERS, sizeof(void *)
  * ever reads it, to decide whether a frame is worth handing over. */
 static atomic_t viewer_active = ATOMIC_INIT(0);
 
+/* Latched when the capture thread gives up. main() keeps running and would
+ * otherwise go on accepting viewers and reporting that it is streaming, while
+ * every connection silently receives nothing. */
+static atomic_t capture_dead = ATOMIC_INIT(0);
+
 static atomic_t frames_sent;
 /* Slices the WiFi driver refused outright, vs slices we handed it happily.
  * A frame missing even one slice is a frame the viewer cannot complete, so
@@ -145,11 +164,16 @@ static void frame_stats(unsigned int captured, unsigned int dropped);
  * NUM_BUFFERS - 1 buffers queued in the driver at all times. */
 static unsigned int outstanding;
 
+/* The one buffer the sender may hold, or NULL. Tracked by pointer, not just
+ * counted, because a reclaim that times out has to know which buffer NOT to
+ * hand back to the driver. */
+static struct video_buffer *sender_buf;
+
 /* Take back everything the sender holds. Restarting the pipeline while a
  * buffer is still being read out of would both tear that frame and, once
  * done_q delivered it, enqueue the same buffer twice -- which corrupts the
  * driver's FIFO and leaves the next viewer connected to a dead stream. */
-static void reclaim_outstanding(void)
+static bool reclaim_outstanding(void)
 {
 	while (outstanding > 0) {
 		struct video_buffer *vb;
@@ -158,10 +182,12 @@ static void reclaim_outstanding(void)
 		 * wedged, carry on without the buffer rather than deadlock. */
 		if (k_msgq_get(&done_q, &vb, K_SECONDS(5)) != 0) {
 			printf("sender never returned %u buffer(s)\n", outstanding);
-			return;
+			return false;
 		}
 		outstanding--;
+		sender_buf = NULL;
 	}
+	return true;
 }
 
 /* Put the pipeline back into a known state: stop, drop whatever the driver
@@ -169,8 +195,7 @@ static void reclaim_outstanding(void)
 static int capture_restart(void)
 {
 	int ret;
-
-	reclaim_outstanding();
+	bool reclaimed = reclaim_outstanding();
 
 	(void)video_stream_stop(cam, VIDEO_BUF_TYPE_OUTPUT);
 	(void)video_flush(cam, true);
@@ -189,6 +214,17 @@ static int capture_restart(void)
 	}
 
 	for (int i = 0; i < NUM_BUFFERS; i++) {
+		/* Skip the buffer the sender never gave back. Handing it to the
+		 * driver now would enqueue a buffer that is still linked
+		 * elsewhere, and driver_data doubles as the FIFO node -- which
+		 * corrupts the list and leaves the next viewer connected to a
+		 * dead stream. Running two-deep is the driver's documented
+		 * floor, so the pipeline still works until the sender returns
+		 * it and the normal drain re-queues it. */
+		if (!reclaimed && bufs[i] == sender_buf) {
+			printf("restarting without the buffer the sender holds\n");
+			continue;
+		}
 		bufs[i]->type = VIDEO_BUF_TYPE_OUTPUT;
 		ret = video_enqueue(cam, bufs[i]);
 		if (ret != 0) {
@@ -196,6 +232,11 @@ static int capture_restart(void)
 			return ret;
 		}
 	}
+
+	/* Whatever happened above, the driver now holds everything except at
+	 * most sender_buf. Without this the count stays stuck above zero and
+	 * the "outstanding == 0" guard blocks every future frame. */
+	outstanding = (!reclaimed && sender_buf != NULL) ? 1 : 0;
 
 	ret = video_stream_start(cam, VIDEO_BUF_TYPE_OUTPUT);
 	if (ret != 0) {
@@ -213,6 +254,7 @@ static void capture_thread(void *a, void *b, void *c)
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
 
 	if (capture_restart() != 0) {
+		atomic_set(&capture_dead, 1);
 		return;
 	}
 	printf("Capture running\n");
@@ -229,6 +271,9 @@ static void capture_thread(void *a, void *b, void *c)
 			if (video_enqueue(cam, back) != 0) {
 				printf("video_enqueue failed while streaming\n");
 			}
+			if (back == sender_buf) {
+				sender_buf = NULL;
+			}
 			outstanding--;
 		}
 
@@ -238,10 +283,12 @@ static void capture_thread(void *a, void *b, void *c)
 			if (++stalls > MAX_STALLS) {
 				printf("capture stalled %u times, giving up\n",
 				       stalls);
+				atomic_set(&capture_dead, 1);
 				return;
 			}
 			printf("capture stalled, restarting (%u)\n", stalls);
 			if (capture_restart() != 0) {
+				atomic_set(&capture_dead, 1);
 				return;
 			}
 			continue;
@@ -257,6 +304,7 @@ static void capture_thread(void *a, void *b, void *c)
 		 * live video, and a stale frame is worth less than latency. */
 		if (atomic_get(&viewer_active) && outstanding == 0 &&
 		    k_msgq_put(&ready_q, &vbuf, K_NO_WAIT) == 0) {
+			sender_buf = vbuf;
 			outstanding++;
 		} else {
 			if (atomic_get(&viewer_active)) {
@@ -302,6 +350,9 @@ static void frame_stats(unsigned int captured, unsigned int dropped)
 	       (unsigned int)atomic_get(&slices_ok) - last_ok,
 	       (unsigned int)atomic_get(&slices_failed) - last_failed);
 	printf("     target %u fps\n", target_fps);
+	if (atomic_get(&capture_dead)) {
+		printf("     CAPTURE PIPELINE IS DEAD -- reset the board\n");
+	}
 
 	last_ok = (unsigned int)atomic_get(&slices_ok);
 	last_failed = (unsigned int)atomic_get(&slices_failed);
@@ -648,8 +699,18 @@ int main(void)
 
 		if (atomic_get(&viewer_active) &&
 		    k_uptime_get() - viewer_last_seen > VIEWER_TIMEOUT_MS) {
+			struct video_buffer *stranded;
+
 			atomic_set(&viewer_active, 0);
 			printf("viewer gone\n");
+
+			/* Capture may have posted a frame in the moment before
+			 * this fired. Nobody will collect it now, and leaving
+			 * it queued keeps the driver one buffer short for the
+			 * rest of the session. */
+			while (k_msgq_get(&ready_q, &stranded, K_NO_WAIT) == 0) {
+				(void)k_msgq_put(&done_q, &stranded, K_FOREVER);
+			}
 		}
 
 		if (!atomic_get(&viewer_active)) {

@@ -91,6 +91,12 @@ static void wifi_event_handler(struct net_mgmt_event_callback *cb, uint64_t mgmt
 		if (status->status == 0) {
 			connected = true;
 			LOG_INF("Connected to \"%s\"", CONFIG_CANE_WIFI_SSID);
+			/* Power save is a property of the association, so it
+			 * comes back every time we reassociate. Without this a
+			 * single AP drop silently returns the radio to modem
+			 * sleep and throughput collapses for the rest of the
+			 * session with nothing in the log to explain it. */
+			wifi_net_disable_power_save();
 		} else {
 			connected = false;
 			LOG_WRN("WiFi connect failed (%d), retrying in 10s "

@@ -6,6 +6,19 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 BOARD="esp32s3_devkitc/esp32s3/procpu"
 APP_DIR="$REPO_ROOT/app"
 
+# Real WiFi credentials (and any other machine-local setting) live in an
+# untracked app/local.conf so they never reach the shared repo. west caches
+# EXTRA_CONF_FILE in the build directory, so adding or removing this file
+# needs a pristine rebuild (-c) to take effect.
+# Emitted at the very end of the west build line: west treats everything before
+# "--" as its own arguments, so a bare -D there is taken as the source
+# directory and the build dies with a confusing "does not exist".
+overlay_args() {
+	if [ -f "$REPO_ROOT/app/local.conf" ]; then
+		echo "-- -DEXTRA_CONF_FILE=$REPO_ROOT/app/local.conf"
+	fi
+}
+
 die() {
 	echo "error: $*" >&2
 	exit 1
@@ -52,6 +65,19 @@ detect_port() {
 	done
 
 	return 1
+}
+
+# A build with placeholder credentials and no overlay will flash fine and then
+# sit retrying forever, which looks like a hardware fault. Say so up front.
+warn_if_no_credentials() {
+	if [ -f "$REPO_ROOT/app/local.conf" ]; then
+		return 0
+	fi
+	if grep -q 'CONFIG_CANE_WIFI_SSID="CHANGE_ME"' "$REPO_ROOT/app/prj.conf" 2>/dev/null; then
+		echo "warning: no app/local.conf and prj.conf still has placeholder WiFi" >&2
+		echo "         credentials -- the board will never join a network." >&2
+		echo "         Create app/local.conf with CONFIG_CANE_WIFI_SSID/PSK." >&2
+	fi
 }
 
 require_port() {

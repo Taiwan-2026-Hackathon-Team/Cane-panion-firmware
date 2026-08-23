@@ -9,3 +9,6 @@
 /.cache/
 __pycache__/
 *.pyc
+
+# Local build overlay: WiFi credentials and other machine-local settings
+/app/local.conf

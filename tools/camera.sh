@@ -40,12 +40,13 @@ while getopts ":ncsp:h" opt; do
 done
 
 activate_venv
+warn_if_no_credentials
 PORT=$(require_port)
 
 if $do_flash; then
 	echo "==> building for $BOARD"
 	# shellcheck disable=SC2086
-	west build -b "$BOARD" $pristine -d "$BUILD_DIR" "$CAM_DIR"
+	west build -b "$BOARD" $pristine -d "$BUILD_DIR" "$CAM_DIR" $(overlay_args)
 
 	echo "==> flashing via $PORT"
 	west flash -d "$BUILD_DIR" --esp-device "$PORT"

@@ -47,11 +47,11 @@ is the rev 1.0 one; check the silkscreen, not the diagram.
 
 ### Bring-up status
 
-| Peripheral | State |
-| --- | --- |
 *(everything below except the camera is currently **not in the build** — the
 state recorded is from before it was removed)*
 
+| Peripheral | State |
+| --- | --- |
 | MPU-6050 | ✅ verified — 171 samples, 0 errors, magnitude 9.344 m/s² (gravity), stdev 0.060 |
 | HC-SR04P sonar | ✅ verified — 171/171 valid readings, 49.3 cm ± 0.2 against a fixed target |
 | Buzzer | ✅ verified — audible, beep rate rises with proximity |
@@ -216,8 +216,10 @@ without `_tkinter`, so the browser backend is what runs on this machine —
 and a later `video_enqueue()` does not revive it. Three consequences shaped
 `app/src/main.c`, and any future streaming code needs the same defences:
 
-- capture is (re)started when a viewer connects, not at boot — otherwise it
-  dies during the seconds spent joining WiFi with nobody draining frames
+- capture runs continuously from boot and simply drops frames while nobody is
+  watching, so there is no dead pipeline to rebuild when a viewer connects.
+  (This replaced an earlier "start capture on connect" arrangement; the point
+  is that the DMA must never be left stopped, not when it is started)
 - each frame is copied out and its buffer requeued *before* the send, so
   network latency never starves the driver
 - a `video_dequeue` timeout is treated as "pipeline died", and rebuilt in
